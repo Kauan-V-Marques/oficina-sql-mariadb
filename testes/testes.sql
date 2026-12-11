@@ -57,6 +57,8 @@ CALL assert_erro('nao abre segunda OS para o mesmo veiculo',
                  'CALL sp_abrir_os(''TST1A23'', 1, 1500, NULL, @x)', 'ja possui ordem');
 CALL assert_erro('nao abre OS com mecanico inativo',
                  'CALL sp_abrir_os(''TST1A23'', 5, 1500, NULL, @x)', 'inativo');
+CALL assert_erro('nao abre OS com mecanico inexistente',
+                 'CALL sp_abrir_os(''TST1A23'', 999999, 1500, NULL, @x)', 'inexistente');
 CALL assert_erro('nao abre OS para placa inexistente',
                  'CALL sp_abrir_os(''ZZZ9Z99'', 1, 1500, NULL, @x)', 'nao cadastrado');
 
@@ -81,6 +83,13 @@ CALL assert_erro('bloqueia peca sem estoque suficiente',
 CALL assert_igual('estoque nao muda quando a peca e recusada', '2',
                   (SELECT estoque FROM pecas WHERE id = @peca));
 
+CALL assert_erro('quantidade zero de peca e recusada',
+                 'CALL sp_adicionar_peca(@os, @peca, 0)', 'deve ser positiva');
+CALL assert_erro('quantidade nula de peca e recusada',
+                 'CALL sp_adicionar_peca(@os, @peca, NULL)', 'deve ser positiva');
+CALL assert_igual('quantidade invalida nao altera o item', '3',
+                  (SELECT quantidade FROM os_pecas WHERE os_id = @os AND peca_id = @peca));
+
 CALL sp_remover_peca(@os, @peca);
 CALL assert_igual('remover a peca devolve ao estoque', '5', (SELECT estoque FROM pecas WHERE id = @peca));
 CALL assert_igual('valor das pecas volta a zero', '0.00',
@@ -93,6 +102,11 @@ CALL sp_adicionar_servico(@os, @troca_oleo, 1);
 CALL sp_adicionar_peca(@os, @peca, 1);
 CALL assert_igual('total = servicos + pecas', '190.00',
                   (SELECT valor_total FROM ordens_servico WHERE id = @os));
+
+CALL assert_erro('quantidade zero de servico e recusada',
+                 'CALL sp_adicionar_servico(@os, @troca_oleo, 0)', 'deve ser positiva');
+CALL assert_erro('nao remove peca que nao esta na OS',
+                 'CALL sp_remover_peca(@os, 999999)', 'nao faz parte');
 
 CALL sp_concluir_os(@os);
 CALL assert_igual('OS concluida', 'concluida', (SELECT status FROM ordens_servico WHERE id = @os));

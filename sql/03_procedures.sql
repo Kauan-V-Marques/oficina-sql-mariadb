@@ -50,6 +50,10 @@ CREATE PROCEDURE sp_adicionar_servico(
 BEGIN
     DECLARE v_preco DECIMAL(10, 2);
 
+    IF p_quantidade IS NULL OR p_quantidade = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Quantidade do servico deve ser positiva';
+    END IF;
+
     SELECT preco INTO v_preco FROM servicos WHERE id = p_servico_id;
     IF v_preco IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Servico nao encontrado';
@@ -73,6 +77,10 @@ CREATE PROCEDURE sp_adicionar_peca(
     IN p_quantidade SMALLINT UNSIGNED)
 BEGIN
     DECLARE v_preco DECIMAL(10, 2);
+
+    IF p_quantidade IS NULL OR p_quantidade = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Quantidade da peca deve ser positiva';
+    END IF;
 
     SELECT preco INTO v_preco FROM pecas WHERE id = p_peca_id;
     IF v_preco IS NULL THEN
