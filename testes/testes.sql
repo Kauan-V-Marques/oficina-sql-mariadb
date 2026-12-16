@@ -145,6 +145,15 @@ CALL assert_igual('view detalhada mostra a OS do teste', 'Cliente de Teste',
 CALL assert_igual('peca de teste nao precisa de reposicao', '0',
                   (SELECT COUNT(*) FROM vw_pecas_para_repor WHERE codigo = 'TESTE-01'));
 
+CALL sp_abrir_os('TST1A23', 2, 3000, NULL, @os3);
+CALL assert_igual('OS aberta hoje aparece na fila do balcao com 0 dias', '0',
+                  (SELECT dias_em_aberto FROM vw_ordens_em_aberto WHERE os_id = @os3));
+CALL assert_igual('OS concluida e cancelada ficam fora da fila do balcao', '0',
+                  (SELECT COUNT(*) FROM vw_ordens_em_aberto WHERE os_id IN (@os, @os2)));
+CALL sp_cancelar_os(@os3);
+CALL assert_igual('OS cancelada sai da fila do balcao', '0',
+                  (SELECT COUNT(*) FROM vw_ordens_em_aberto WHERE os_id = @os3));
+
 DROP PROCEDURE assert_igual;
 DROP PROCEDURE assert_erro;
 

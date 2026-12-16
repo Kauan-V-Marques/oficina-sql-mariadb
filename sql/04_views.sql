@@ -70,3 +70,20 @@ SELECT v.placa,
   JOIN clientes c ON c.id = v.cliente_id
   LEFT JOIN ordens_servico os ON os.veiculo_id = v.id AND os.status = 'concluida'
  GROUP BY v.id, v.placa, v.marca, v.modelo, c.nome;
+
+-- Fila do balcão: OS ainda não concluídas, das mais antigas para as mais novas
+CREATE OR REPLACE VIEW vw_ordens_em_aberto AS
+SELECT os.id                                     AS os_id,
+       os.status,
+       v.placa,
+       c.nome                                    AS cliente,
+       m.nome                                    AS mecanico,
+       os.aberta_em,
+       DATEDIFF(CURRENT_DATE, DATE(os.aberta_em)) AS dias_em_aberto,
+       os.valor_total                            AS valor_parcial
+  FROM ordens_servico os
+  JOIN veiculos  v ON v.id = os.veiculo_id
+  JOIN clientes  c ON c.id = v.cliente_id
+  JOIN mecanicos m ON m.id = os.mecanico_id
+ WHERE os.status IN ('aberta', 'em_andamento')
+ ORDER BY os.aberta_em;

@@ -15,10 +15,10 @@ A ideia do projeto é deixar as regras de negócio **dentro do banco**. Mesmo qu
 | [`sql/01_tabelas.sql`](sql/01_tabelas.sql) | 9 tabelas com chaves estrangeiras, `UNIQUE`, `CHECK` (CPF, placa antiga e Mercosul, preços, estoque) e coluna calculada para o total da OS |
 | [`sql/02_triggers.sql`](sql/02_triggers.sql) | 14 triggers: baixa e devolução de estoque, histórico de movimentações, recálculo de valores, bloqueio de OS concluída e de exclusão |
 | [`sql/03_procedures.sql`](sql/03_procedures.sql) | Procedures do dia a dia (abrir OS, lançar serviço e peça, concluir, cancelar com transação, entrada de estoque) e uma função |
-| [`sql/04_views.sql`](sql/04_views.sql) | Views de OS detalhada, peças para repor, faturamento mensal, desempenho dos mecânicos e histórico dos veículos |
+| [`sql/04_views.sql`](sql/04_views.sql) | Views de OS detalhada, fila de OS em aberto, peças para repor, faturamento mensal, desempenho dos mecânicos e histórico dos veículos |
 | [`sql/05_dados_exemplo.sql`](sql/05_dados_exemplo.sql) | Dados fictícios de janeiro a outubro de 2026 (24 ordens de serviço) |
 | [`consultas/relatorios.sql`](consultas/relatorios.sql) | Relatórios com CTE e funções de janela (`RANK`, `LAG`, `SUM() OVER`) |
-| [`testes/testes.sql`](testes/testes.sql) | 36 testes automatizados das regras de negócio, escritos em SQL |
+| [`testes/testes.sql`](testes/testes.sql) | 39 testes automatizados das regras de negócio, escritos em SQL |
 
 ## Modelo de dados
 
@@ -126,7 +126,7 @@ SELECT * FROM vw_ordens_detalhadas WHERE os_id = @os;
 
 ## Testes
 
-A cada push, o GitHub Actions sobe um MariaDB 11.8 de verdade, cria o banco, roda os 36 testes e executa os relatórios. Os testes verificam cada regra acima, inclusive os casos de erro (por exemplo, que o banco **recusa** peça sem estoque).
+A cada push, o GitHub Actions sobe um MariaDB 11.8 de verdade, cria o banco, roda os 39 testes e executa os relatórios. Os testes verificam cada regra acima, inclusive os casos de erro (por exemplo, que o banco **recusa** peça sem estoque).
 
 ```text
 ok  peca usada sai do estoque
@@ -144,12 +144,12 @@ Todos os testes passaram
 
 ### Auto Repair Shop: MariaDB database
 
-A complete database for an auto repair shop: customers, vehicles, work orders, a service catalog, parts inventory and management reports. Business rules live **inside the database**: 14 triggers keep inventory and totals consistent, stored procedures handle daily operations (including a transactional cancel), views feed the front desk and management, and reports use CTEs and window functions.
+A complete database for an auto repair shop: customers, vehicles, work orders, a service catalog, parts inventory and management reports. Business rules live **inside the database**: 14 triggers keep inventory and totals consistent, stored procedures handle daily operations (including a transactional cancel), views feed the front desk (including a queue of open orders) and management, and reports use CTEs and window functions.
 
 - Parts used on a work order are deducted from stock and returned if removed or cancelled
 - Every stock movement is logged; order totals are recalculated automatically
 - Completed or cancelled orders are locked; orders are never deleted
-- 36 automated tests written in SQL run against a real MariaDB 11.8 on every push (GitHub Actions)
+- 39 automated tests written in SQL run against a real MariaDB 11.8 on every push (GitHub Actions)
 
 Run it with `docker compose up -d`, then execute `testes/testes.sql` and `consultas/relatorios.sql`.
 
