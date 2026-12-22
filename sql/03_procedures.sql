@@ -16,8 +16,24 @@ BEGIN
     DECLARE v_veiculo_id INT UNSIGNED;
     DECLARE v_ativo BOOLEAN;
 
-    -- Aceita a placa com ou sem hífen e em minúsculas
-    SELECT id INTO v_veiculo_id FROM veiculos WHERE placa = UPPER(REPLACE(p_placa, '-', ''));
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    IF p_km IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Quilometragem de entrada e obrigatoria';
+    END IF;
+
+    START TRANSACTION;
+
+    -- Aceita a placa com ou sem hífen e em minúsculas. O FOR UPDATE trava a
+    -- linha do veículo até o COMMIT: duas chamadas simultâneas para a mesma
+    -- placa são serializadas e não conseguem abrir duas OS.
+    SELECT id INTO v_veiculo_id FROM veiculos
+     WHERE placa = UPPER(REPLACE(TRIM(p_placa), '-', ''))
+       FOR UPDATE;
     IF v_veiculo_id IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Veiculo nao cadastrado';
     END IF;
@@ -41,6 +57,7 @@ BEGIN
     VALUES (v_veiculo_id, p_mecanico_id, p_km, p_observacoes);
 
     SET p_os_id = LAST_INSERT_ID();
+    COMMIT;
 END //
 
 CREATE PROCEDURE sp_adicionar_servico(
@@ -103,6 +120,14 @@ BEGIN
     DELETE FROM os_pecas WHERE os_id = p_os_id AND peca_id = p_peca_id;
     IF ROW_COUNT() = 0 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Peca nao faz parte desta ordem de servico';
+    END IF;
+END //
+
+CREATE PROCEDURE sp_remover_servico(IN p_os_id INT UNSIGNED, IN p_servico_id INT UNSIGNED)
+BEGIN
+    DELETE FROM os_servicos WHERE os_id = p_os_id AND servico_id = p_servico_id;
+    IF ROW_COUNT() = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Servico nao faz parte desta ordem de servico';
     END IF;
 END //
 

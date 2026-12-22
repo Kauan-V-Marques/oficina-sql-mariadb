@@ -5,6 +5,7 @@
 --   * toda movimentação de estoque fica registrada
 --   * valores da OS são recalculados a cada alteração de item
 --   * OS concluída precisa ter pelo menos um serviço
+--   * OS concluída ou cancelada não aceita nenhuma alteração
 --   * OS não é excluída, só cancelada
 -- =============================================================
 
@@ -157,10 +158,25 @@ END //
 CREATE TRIGGER trg_os_bu BEFORE UPDATE ON ordens_servico
 FOR EACH ROW
 BEGIN
-    IF NEW.status <> OLD.status THEN
-        IF OLD.status IN ('concluida', 'cancelada') THEN
+    IF OLD.status IN ('concluida', 'cancelada') THEN
+        IF NEW.status <> OLD.status THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Ordem de servico concluida ou cancelada nao pode mudar de status';
         END IF;
+
+        -- OS fechada é documento: nenhum campo pode ser alterado depois
+        IF NOT (NEW.veiculo_id     <=> OLD.veiculo_id
+            AND NEW.mecanico_id    <=> OLD.mecanico_id
+            AND NEW.km_entrada     <=> OLD.km_entrada
+            AND NEW.observacoes    <=> OLD.observacoes
+            AND NEW.aberta_em      <=> OLD.aberta_em
+            AND NEW.concluida_em   <=> OLD.concluida_em
+            AND NEW.valor_servicos <=> OLD.valor_servicos
+            AND NEW.valor_pecas    <=> OLD.valor_pecas) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Ordem de servico concluida ou cancelada nao pode ser alterada';
+        END IF;
+    END IF;
+
+    IF NEW.status <> OLD.status THEN
 
         IF NEW.status = 'concluida' THEN
             IF NOT EXISTS (SELECT 1 FROM os_servicos WHERE os_id = NEW.id) THEN

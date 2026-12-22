@@ -15,7 +15,9 @@ CREATE TABLE clientes (
     email       VARCHAR(120),
     criado_em   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_clientes_cpf UNIQUE (cpf),
-    CONSTRAINT ck_clientes_cpf CHECK (cpf REGEXP '^[0-9]{11}$')
+    CONSTRAINT ck_clientes_cpf CHECK (cpf REGEXP '^[0-9]{11}$'),
+    CONSTRAINT ck_clientes_email CHECK (email IS NULL OR email REGEXP '^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$'),
+    INDEX idx_clientes_nome (nome)
 ) ENGINE = InnoDB;
 
 CREATE TABLE veiculos (
@@ -46,7 +48,8 @@ CREATE TABLE servicos (
     preco              DECIMAL(10, 2)    NOT NULL,
     tempo_estimado_min SMALLINT UNSIGNED NOT NULL,
     CONSTRAINT uq_servicos_descricao UNIQUE (descricao),
-    CONSTRAINT ck_servicos_preco CHECK (preco >= 0)
+    CONSTRAINT ck_servicos_preco CHECK (preco >= 0),
+    CONSTRAINT ck_servicos_tempo CHECK (tempo_estimado_min > 0)
 ) ENGINE = InnoDB;
 
 CREATE TABLE pecas (
@@ -78,7 +81,12 @@ CREATE TABLE ordens_servico (
     CONSTRAINT fk_os_veiculo FOREIGN KEY (veiculo_id) REFERENCES veiculos (id),
     CONSTRAINT fk_os_mecanico FOREIGN KEY (mecanico_id) REFERENCES mecanicos (id),
     CONSTRAINT ck_os_datas CHECK (concluida_em IS NULL OR concluida_em >= aberta_em),
+    -- Só OS concluída tem data de conclusão, e toda OS concluída tem uma
+    CONSTRAINT ck_os_conclusao CHECK ((status = 'concluida') = (concluida_em IS NOT NULL)),
+    -- Atende a regra "uma OS em aberto por veículo" e o histórico do veículo
+    INDEX idx_os_veiculo_status (veiculo_id, status),
     INDEX idx_os_status (status),
+    INDEX idx_os_aberta_em (aberta_em),
     INDEX idx_os_concluida_em (concluida_em)
 ) ENGINE = InnoDB;
 

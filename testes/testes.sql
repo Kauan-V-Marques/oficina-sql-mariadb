@@ -5,6 +5,8 @@
 
 USE oficina;
 
+SET @testes = 0;
+
 DELIMITER //
 
 CREATE PROCEDURE assert_igual(IN p_descricao VARCHAR(200), IN p_esperado VARCHAR(100), IN p_obtido VARCHAR(100))
@@ -15,6 +17,7 @@ BEGIN
                            ', obtido ', COALESCE(p_obtido, 'NULL'), ')');
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_msg;
     END IF;
+    SET @testes = @testes + 1;
     SELECT CONCAT('ok  ', p_descricao) AS resultado;
 END //
 
@@ -35,6 +38,7 @@ BEGIN
         SET v_msg = CONCAT('FALHOU: ', p_descricao, ' (erro inesperado: ', v_erro, ')');
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = v_msg;
     END IF;
+    SET @testes = @testes + 1;
     SELECT CONCAT('ok  ', p_descricao) AS resultado;
 END //
 
@@ -61,6 +65,15 @@ CALL assert_erro('nao abre OS com mecanico inexistente',
                  'CALL sp_abrir_os(''TST1A23'', 999999, 1500, NULL, @x)', 'inexistente');
 CALL assert_erro('nao abre OS para placa inexistente',
                  'CALL sp_abrir_os(''ZZZ9Z99'', 1, 1500, NULL, @x)', 'nao cadastrado');
+CALL assert_erro('nao abre OS sem quilometragem',
+                 'CALL sp_abrir_os(''TST1A23'', 1, NULL, NULL, @x)', 'obrigatoria');
+CALL assert_igual('OS recusada nao deixa transacao aberta', '0', @@in_transaction);
+CALL assert_erro('nao lanca servico em OS inexistente',
+                 'CALL sp_adicionar_servico(999999, 1, 1)', 'nao encontrada');
+CALL assert_erro('nao lanca servico inexistente',
+                 'CALL sp_adicionar_servico(@os, 999999, 1)', 'Servico nao encontrado');
+CALL assert_erro('nao lanca peca inexistente',
+                 'CALL sp_adicionar_peca(@os, 999999, 1)', 'Peca nao encontrada');
 
 -- ---------- Peças e estoque ----------
 CALL sp_adicionar_peca(@os, @peca, 2);
@@ -90,6 +103,21 @@ CALL assert_erro('quantidade nula de peca e recusada',
 CALL assert_igual('quantidade invalida nao altera o item', '3',
                   (SELECT quantidade FROM os_pecas WHERE os_id = @os AND peca_id = @peca));
 
+-- Alteração direta da quantidade (sem procedure) também mexe no estoque
+UPDATE os_pecas SET quantidade = 1 WHERE os_id = @os AND peca_id = @peca;
+CALL assert_igual('reduzir a quantidade devolve a diferenca ao estoque', '4',
+                  (SELECT estoque FROM pecas WHERE id = @peca));
+CALL assert_igual('devolucao parcial fica registrada como entrada', '2',
+                  (SELECT quantidade FROM movimentacoes_estoque
+                    WHERE peca_id = @peca AND os_id = @os AND tipo = 'entrada'));
+CALL assert_erro('aumentar a quantidade acima do estoque e recusado',
+                 'UPDATE os_pecas SET quantidade = 9 WHERE os_id = @os AND peca_id = @peca', 'Estoque insuficiente');
+UPDATE os_pecas SET quantidade = 3 WHERE os_id = @os AND peca_id = @peca;
+CALL assert_igual('aumentar a quantidade baixa a diferenca do estoque', '2',
+                  (SELECT estoque FROM pecas WHERE id = @peca));
+CALL assert_erro('trocar a peca de um item e recusado',
+                 'UPDATE os_pecas SET peca_id = 1 WHERE os_id = @os AND peca_id = @peca', 'Remova o item');
+
 CALL sp_remover_peca(@os, @peca);
 CALL assert_igual('remover a peca devolve ao estoque', '5', (SELECT estoque FROM pecas WHERE id = @peca));
 CALL assert_igual('valor das pecas volta a zero', '0.00',
@@ -108,6 +136,26 @@ CALL assert_erro('quantidade zero de servico e recusada',
 CALL assert_erro('nao remove peca que nao esta na OS',
                  'CALL sp_remover_peca(@os, 999999)', 'nao faz parte');
 
+-- Serviço lançado por engano é removido e o total recalculado
+SET @alinhamento = (SELECT id FROM servicos WHERE descricao = 'Alinhamento e balanceamento');
+CALL sp_adicionar_servico(@os, @alinhamento, 2);
+CALL assert_igual('servico com quantidade 2 soma ao total', '430.00',
+                  (SELECT valor_total FROM ordens_servico WHERE id = @os));
+CALL sp_remover_servico(@os, @alinhamento);
+CALL assert_igual('remover servico recalcula o total', '190.00',
+                  (SELECT valor_total FROM ordens_servico WHERE id = @os));
+CALL assert_erro('nao remove servico que nao esta na OS',
+                 'CALL sp_remover_servico(@os, @alinhamento)', 'nao faz parte');
+
+-- O item guarda o preço do dia: reajuste no catálogo não muda OS já lançada
+UPDATE servicos SET preco = preco + 50 WHERE id = @troca_oleo;
+CALL assert_igual('reajuste do catalogo nao altera OS existente', '190.00',
+                  (SELECT valor_total FROM ordens_servico WHERE id = @os));
+UPDATE servicos SET preco = preco - 50 WHERE id = @troca_oleo;
+
+CALL assert_erro('data de conclusao em OS nao concluida e recusada',
+                 'UPDATE ordens_servico SET concluida_em = NOW() WHERE id = @os', 'ck_os_conclusao');
+
 CALL sp_concluir_os(@os);
 CALL assert_igual('OS concluida', 'concluida', (SELECT status FROM ordens_servico WHERE id = @os));
 CALL assert_igual('data de conclusao preenchida automaticamente', '1',
@@ -117,6 +165,16 @@ CALL assert_erro('OS concluida nao aceita novos itens',
                  'CALL sp_adicionar_peca(@os, @peca, 1)', 'nao pode ser alterada');
 CALL assert_erro('OS concluida nao volta a ficar aberta',
                  'UPDATE ordens_servico SET status = ''aberta'' WHERE id = @os', 'nao pode mudar de status');
+CALL assert_erro('OS concluida nao tem a quilometragem alterada',
+                 'UPDATE ordens_servico SET km_entrada = 5000 WHERE id = @os', 'nao pode ser alterada');
+CALL assert_erro('OS concluida nao troca de mecanico',
+                 'UPDATE ordens_servico SET mecanico_id = 2 WHERE id = @os', 'nao pode ser alterada');
+CALL assert_erro('OS concluida nao tem a data de conclusao apagada',
+                 'UPDATE ordens_servico SET concluida_em = NULL WHERE id = @os', 'nao pode ser alterada');
+CALL assert_erro('OS concluida nao perde servicos',
+                 'CALL sp_remover_servico(@os, @troca_oleo)', 'nao pode ser alterada');
+CALL assert_erro('OS concluida nao pode ser cancelada',
+                 'CALL sp_cancelar_os(@os)', 'nao pode ser alterada');
 CALL assert_erro('OS nao pode ser excluida',
                  'DELETE FROM ordens_servico WHERE id = @os', 'nao sao excluidas');
 CALL assert_erro('quilometragem nao pode ser menor que a da ultima visita',
@@ -129,6 +187,17 @@ CALL assert_igual('estoque antes do cancelamento', '2', (SELECT estoque FROM pec
 CALL sp_cancelar_os(@os2);
 CALL assert_igual('cancelar devolve as pecas ao estoque', '4', (SELECT estoque FROM pecas WHERE id = @peca));
 CALL assert_igual('OS fica cancelada', 'cancelada', (SELECT status FROM ordens_servico WHERE id = @os2));
+CALL assert_igual('OS cancelada fica sem valor', '0.00', (SELECT valor_total FROM ordens_servico WHERE id = @os2));
+CALL assert_igual('OS cancelada nao tem data de conclusao', '1',
+                  (SELECT concluida_em IS NULL FROM ordens_servico WHERE id = @os2));
+CALL assert_erro('OS cancelada nao pode ser concluida',
+                 'CALL sp_concluir_os(@os2)', 'nao pode ser alterada');
+CALL assert_erro('OS cancelada nao aceita peca inserida direto na tabela',
+                 'INSERT INTO os_pecas (os_id, peca_id, quantidade, preco_unitario) VALUES (@os2, @peca, 1, 1)',
+                 'nao pode ser alterada');
+CALL assert_erro('OS cancelada nao pode ser cancelada de novo',
+                 'CALL sp_cancelar_os(@os2)', 'nao pode ser alterada');
+CALL assert_igual('cancelamento recusado nao deixa transacao aberta', '0', @@in_transaction);
 
 -- ---------- Restrições de dados ----------
 CALL assert_erro('placa em formato invalido e recusada',
@@ -136,8 +205,37 @@ CALL assert_erro('placa em formato invalido e recusada',
                  'ck_veiculos_placa');
 CALL assert_erro('CPF com letras e recusado',
                  'INSERT INTO clientes (nome, cpf) VALUES (''X'', ''1234567890A'')', 'ck_clientes_cpf');
+CALL assert_erro('CPF repetido e recusado',
+                 'INSERT INTO clientes (nome, cpf) VALUES (''X'', ''99999999999'')', 'uq_clientes_cpf');
+CALL assert_erro('e-mail sem dominio e recusado',
+                 'INSERT INTO clientes (nome, cpf, email) VALUES (''X'', ''88888888888'', ''fulano@'')', 'ck_clientes_email');
+CALL assert_erro('placa repetida e recusada',
+                 'INSERT INTO veiculos (cliente_id, placa, marca, modelo, ano) VALUES (@cliente, ''TST1A23'', ''X'', ''Y'', 2020)',
+                 'uq_veiculos_placa');
+CALL assert_erro('ano de fabricacao fora da faixa e recusado',
+                 'INSERT INTO veiculos (cliente_id, placa, marca, modelo, ano) VALUES (@cliente, ''TST9Z99'', ''X'', ''Y'', 1900)',
+                 'ck_veiculos_ano');
+CALL assert_erro('veiculo de cliente inexistente e recusado',
+                 'INSERT INTO veiculos (cliente_id, placa, marca, modelo, ano) VALUES (999999, ''TST9Z98'', ''X'', ''Y'', 2020)',
+                 'fk_veiculos_cliente');
+CALL assert_erro('preco negativo de peca e recusado',
+                 'INSERT INTO pecas (codigo, descricao, preco) VALUES (''TESTE-NEG'', ''X'', -1)', 'ck_pecas_preco');
+CALL assert_erro('servico com tempo estimado zero e recusado',
+                 'INSERT INTO servicos (descricao, preco, tempo_estimado_min) VALUES (''Servico X'', 10, 0)', 'ck_servicos_tempo');
+CALL assert_erro('estoque nao pode ficar negativo nem por update direto',
+                 'UPDATE pecas SET estoque = -1 WHERE id = @peca', 'ck_pecas_estoque');
 CALL assert_erro('entrada de estoque precisa ser positiva',
                  'CALL sp_entrada_estoque(@peca, 0)', 'deve ser positiva');
+CALL assert_erro('entrada de estoque de peca inexistente e recusada',
+                 'CALL sp_entrada_estoque(999999, 1)', 'Peca nao encontrada');
+CALL sp_entrada_estoque(@peca, 6);
+CALL assert_igual('entrada de estoque soma ao saldo', '10', (SELECT estoque FROM pecas WHERE id = @peca));
+CALL assert_igual('entrada de compra fica no historico sem OS', '6',
+                  (SELECT quantidade FROM movimentacoes_estoque
+                    WHERE peca_id = @peca AND tipo = 'entrada' AND os_id IS NULL));
+CALL assert_igual('historico explica a variacao do saldo desde o cadastro (10 - 5)', '5',
+                  (SELECT SUM(IF(tipo = 'entrada', quantidade, -quantidade))
+                     FROM movimentacoes_estoque WHERE peca_id = @peca));
 
 -- ---------- Views ----------
 CALL assert_igual('view detalhada mostra a OS do teste', 'Cliente de Teste',
@@ -157,4 +255,4 @@ CALL assert_igual('OS cancelada sai da fila do balcao', '0',
 DROP PROCEDURE assert_igual;
 DROP PROCEDURE assert_erro;
 
-SELECT 'Todos os testes passaram' AS resultado;
+SELECT CONCAT('Todos os ', @testes, ' testes passaram') AS resultado;

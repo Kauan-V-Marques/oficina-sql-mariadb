@@ -18,7 +18,7 @@ A ideia do projeto é deixar as regras de negócio **dentro do banco**. Mesmo qu
 | [`sql/04_views.sql`](sql/04_views.sql) | Views de OS detalhada, fila de OS em aberto, peças para repor, faturamento mensal, desempenho dos mecânicos e histórico dos veículos |
 | [`sql/05_dados_exemplo.sql`](sql/05_dados_exemplo.sql) | Dados fictícios de janeiro a outubro de 2026 (24 ordens de serviço) |
 | [`consultas/relatorios.sql`](consultas/relatorios.sql) | Relatórios com CTE e funções de janela (`RANK`, `LAG`, `SUM() OVER`) |
-| [`testes/testes.sql`](testes/testes.sql) | 39 testes automatizados das regras de negócio, escritos em SQL |
+| [`testes/testes.sql`](testes/testes.sql) | 77 testes automatizados das regras de negócio, escritos em SQL |
 
 ## Modelo de dados
 
@@ -126,7 +126,7 @@ SELECT * FROM vw_ordens_detalhadas WHERE os_id = @os;
 
 ## Testes
 
-A cada push, o GitHub Actions sobe um MariaDB 11.8 de verdade, cria o banco, roda os 39 testes e executa os relatórios. Os testes verificam cada regra acima, inclusive os casos de erro (por exemplo, que o banco **recusa** peça sem estoque).
+A cada push, o GitHub Actions sobe um MariaDB 11.8 de verdade, cria o banco, roda os 77 testes e executa os relatórios. Os testes verificam cada regra acima, inclusive os casos de erro (por exemplo, que o banco **recusa** peça sem estoque).
 
 ```text
 ok  peca usada sai do estoque
@@ -149,7 +149,7 @@ A complete database for an auto repair shop: customers, vehicles, work orders, a
 - Parts used on a work order are deducted from stock and returned if removed or cancelled
 - Every stock movement is logged; order totals are recalculated automatically
 - Completed or cancelled orders are locked; orders are never deleted
-- 39 automated tests written in SQL run against a real MariaDB 11.8 on every push (GitHub Actions)
+- 77 automated tests written in SQL run against a real MariaDB 11.8 on every push (GitHub Actions)
 
 Run it with `docker compose up -d`, then execute `testes/testes.sql` and `consultas/relatorios.sql`.
 
