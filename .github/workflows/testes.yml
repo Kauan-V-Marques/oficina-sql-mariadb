@@ -4,9 +4,14 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   testes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mariadb:
         image: mariadb:11.8
@@ -18,18 +23,53 @@ jobs:
           --health-timeout 5s
           --health-retries 20
 
+    defaults:
+      run:
+        # Explicit bash enables pipefail, so a failing query is not hidden by tee
+        shell: bash
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Criar banco
+      - name: Point the client at the service container
+        run: echo "DB=docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot" >> "$GITHUB_ENV"
+
+      - name: Create database (schema, triggers, procedures, views, sample data)
         run: |
           for f in sql/0*.sql; do
             echo "-> $f"
-            docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot < "$f"
+            $DB < "$f"
           done
 
-      - name: Testes das regras de negocio
-        run: docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot -N < testes/testes.sql
+      # Reports run first, on the clean sample data, so the rows created by
+      # the tests do not leak into the output
+      - name: Management reports
+        run: $DB -t < consultas/relatorios.sql | tee relatorios.txt
 
-      - name: Relatorios
-        run: docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot -t < consultas/relatorios.sql
+      - name: BI analyses
+        run: $DB -t < consultas/analises.sql | tee analises.txt
+
+      - name: Business rule tests
+        run: $DB -N < testes/testes.sql | tee testes.txt
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## SQL tests"
+            echo '```'
+            tail -n 1 testes.txt 2>/dev/null || echo "tests did not run"
+            echo '```'
+            echo "## BI analyses"
+            echo '```'
+            cat analises.txt 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload query output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: query-output
+          path: "*.txt"
+          if-no-files-found: ignore

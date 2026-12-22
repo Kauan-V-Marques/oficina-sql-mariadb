@@ -7,5 +7,11 @@ services:
     ports:
       - "3306:3306"
     volumes:
-      # Os scripts rodam em ordem alfabética na primeira subida do container
+      # Scripts run in alphabetical order the first time the container starts
       - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s

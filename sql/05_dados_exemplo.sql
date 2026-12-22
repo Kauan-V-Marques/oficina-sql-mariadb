@@ -147,3 +147,6 @@ UPDATE movimentacoes_estoque m
    SET m.criado_em = COALESCE(os.concluida_em, os.aberta_em);
 
 DROP PROCEDURE sp_exemplo_os;
+
+-- A entrada de compra também ganha uma data dentro do histórico
+UPDATE movimentacoes_estoque SET criado_em = '2026-10-09 09:00' WHERE os_id IS NULL;

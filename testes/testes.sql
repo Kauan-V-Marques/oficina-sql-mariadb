@@ -252,6 +252,33 @@ CALL sp_cancelar_os(@os3);
 CALL assert_igual('OS cancelada sai da fila do balcao', '0',
                   (SELECT COUNT(*) FROM vw_ordens_em_aberto WHERE os_id = @os3));
 
+-- ---------- Camada analítica ----------
+CALL assert_igual('fato de itens reconcilia com o faturamento das OS concluidas',
+                  (SELECT SUM(valor_total) FROM ordens_servico WHERE status = 'concluida'),
+                  (SELECT SUM(valor) FROM vw_fato_itens_os));
+CALL assert_igual('fato de itens reconcilia com a view de faturamento mensal',
+                  (SELECT SUM(faturamento) FROM vw_faturamento_mensal),
+                  (SELECT SUM(valor) FROM vw_fato_itens_os));
+CALL assert_igual('fato de itens traz servico e peca da OS de teste', '2',
+                  (SELECT COUNT(*) FROM vw_fato_itens_os WHERE os_id = @os));
+CALL assert_igual('fato de itens ignora OS cancelada', '0',
+                  (SELECT COUNT(*) FROM vw_fato_itens_os WHERE os_id = @os2));
+CALL assert_igual('saldo do ultimo mes reconstruido bate com o estoque atual',
+                  (SELECT estoque FROM pecas WHERE id = @peca),
+                  (SELECT saldo_fim_mes FROM vw_estoque_mensal
+                    WHERE codigo = 'TESTE-01' ORDER BY mes DESC LIMIT 1));
+CALL assert_igual('cliente de teste aparece no RFM com recencia zero', '0',
+                  (SELECT recencia_dias FROM vw_clientes_rfm WHERE cliente_id = @cliente));
+CALL assert_igual('todo cliente do RFM recebe um segmento conhecido', '0',
+                  (SELECT COUNT(*) FROM vw_clientes_rfm
+                    WHERE segmento NOT IN ('fiel', 'regular', 'em risco', 'inativo')));
+
+INSERT INTO pecas (codigo, descricao, preco, estoque, estoque_minimo) VALUES ('TESTE-02', 'Peca sem minimo', 10, 0, 0);
+CALL assert_igual('peca zerada sem minimo pede compra de pelo menos 1', '1',
+                  (SELECT sugestao_compra FROM vw_pecas_para_repor WHERE codigo = 'TESTE-02'));
+CALL assert_igual('sugestao de compra repoe ate o dobro do minimo (2 x 8 - 4)', '12',
+                  (SELECT sugestao_compra FROM vw_pecas_para_repor WHERE codigo = 'PNE-175-70'));
+
 DROP PROCEDURE assert_igual;
 DROP PROCEDURE assert_erro;
 
