@@ -34,7 +34,7 @@ jobs:
       - name: Point the client at the service container
         run: echo "DB=docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot" >> "$GITHUB_ENV"
 
-      - name: Create database (schema, triggers, procedures, views, sample data)
+      - name: Create databases (schema, triggers, procedures, views, sample data, data mart)
         run: |
           for f in sql/0*.sql; do
             echo "-> $f"
@@ -49,8 +49,16 @@ jobs:
       - name: BI analyses
         run: $DB -t < consultas/analises.sql | tee analises.txt
 
+      - name: Data mart analyses (star schema)
+        run: $DB -t < consultas/analises_dw.sql | tee analises_dw.txt
+
       - name: Business rule tests
         run: $DB -N < testes/testes.sql | tee testes.txt
+
+      # Runs after the business rule tests: it loads their orders into the
+      # data mart incrementally and changes prices to exercise the SCD 2
+      - name: Data mart tests
+        run: $DB -N < testes/testes_dw.sql | tee testes_dw.txt
 
       - name: Job summary
         if: always()
@@ -59,10 +67,15 @@ jobs:
             echo "## SQL tests"
             echo '```'
             tail -n 1 testes.txt 2>/dev/null || echo "tests did not run"
+            tail -n 1 testes_dw.txt 2>/dev/null || echo "data mart tests did not run"
             echo '```'
             echo "## BI analyses"
             echo '```'
             cat analises.txt 2>/dev/null
+            echo '```'
+            echo "## Data mart analyses"
+            echo '```'
+            cat analises_dw.txt 2>/dev/null
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

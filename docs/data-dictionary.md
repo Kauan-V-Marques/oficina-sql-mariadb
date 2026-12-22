@@ -118,7 +118,7 @@ Indexes: `(veiculo_id, status)`, `status`, `aberta_em`, `concluida_em`. Complete
 | `vw_estoque_mensal` | part × month | Inflows, outflows and end-of-month balance rebuilt from the ledger with window functions |
 | `vw_clientes_rfm` | customer | Recency, frequency and monetary value, NTILE scores and a segment (`fiel`, `regular`, `em risco`, `inativo`) |
 
-For a Power BI star schema, import `vw_fato_itens_os` as the fact table and `clientes`, `veiculos`, `mecanicos`, `servicos` and `pecas` as dimensions (join on `cliente_id`, `veiculo_id`, `mecanico_id` and `item_id` + `tipo_item`), plus a date table on `data_conclusao`.
+For dashboards, prefer the `oficina_dw` data mart described below: it already has surrogate keys, a calendar and history.
 
 ## Stored routines
 
@@ -131,3 +131,37 @@ For a Power BI star schema, import `vw_fato_itens_os` as the fact table and `cli
 | `sp_cancelar_os(os)` | Cancels an order and returns its parts to stock, in one transaction |
 | `sp_entrada_estoque(peca, qtd)` | Registers a purchase |
 | `fn_dias_sem_visita(cliente)` | Days since the customer's last visit |
+
+## Data mart `oficina_dw`
+
+Built by `sql/06_data_mart.sql` and loaded by `CALL oficina_dw.sp_carregar_dw();`. Surrogate keys (`*_key`) are generated in the data mart; natural keys (`*_id`) point back to the `oficina` database. SCD type 2 validity intervals are half-open: a version is valid for `valido_de <= t < valido_ate`, the current version has `valido_ate = 9999-12-31` and `atual = TRUE`, and the first version of each member is valid from `1900-01-01` so historical facts always find one.
+
+### Dimensions
+
+| Table | Key | Columns | Notes |
+|---|---|---|---|
+| `dim_data` (calendar) | `data_key` (`AAAAMMDD`) | `data`, `ano`, `trimestre`, `mes`, `nome_mes`, `ano_mes`, `dia`, `dia_semana` (ISO, 1 = Monday), `nome_dia`, `fim_de_semana`, `feriado`, `dia_util`, `fim_do_mes` | Fixed national holidays; generated with a recursive CTE by `sp_gerar_calendario` |
+| `dim_cliente` (customer, SCD 1) | `cliente_key` | `cliente_id`, `nome`, `cpf_mascarado`, `dominio_email`, `cliente_desde`, `atualizado_em` | CPF is masked to the last two digits; only the e-mail domain is kept |
+| `dim_veiculo` (vehicle, SCD 1) | `veiculo_key` | `veiculo_id`, `placa`, `marca`, `modelo`, `ano_modelo`, `padrao_placa` (`antigo` / `mercosul`), `cliente_id`, `atualizado_em` | |
+| `dim_mecanico` (mechanic, SCD 2) | `mecanico_key` | `mecanico_id`, `nome`, `especialidade`, `ativo`, `hash_atributos`, `valido_de`, `valido_ate`, `atual` | New version when name, specialty or status changes |
+| `dim_item` (service or part, SCD 2) | `item_key` | `tipo_item`, `item_id`, `codigo` (`SRV-nnn` for services), `descricao`, `categoria`, `preco_lista`, `hash_atributos`, `valido_de`, `valido_ate`, `atual` | New version on any price or description change; `categoria` is derived from the SKU prefix |
+
+### Facts
+
+| Table | Grain | Keys | Measures |
+|---|---|---|---|
+| `fato_itens_os` (transaction) | service or part on a completed order | PK (`os_id`, `tipo_item`, `item_id`); `data_key` (completion), `cliente_key`, `veiculo_key`, `mecanico_key` (version at opening), `item_key` (version at completion) | `quantidade`, `preco_unitario`, `valor` |
+| `fato_ordens` (accumulating snapshot) | work order, any status | PK `os_id`; `data_abertura_key`, `data_conclusao_key`, `cliente_key`, `veiculo_key`, `mecanico_key` | `status`, `km_entrada`, `qtd_servicos`, `qtd_pecas`, `valor_servicos`, `valor_pecas`, `valor_total`, `horas_ate_conclusao` |
+| `fato_estoque_mensal` (periodic snapshot) | part × month end | PK (`mes_key`, `peca_id`); `item_key` (current version) | `entradas`, `saidas`, `saldo_fim`, `valor_estoque` (balance × list price), `abaixo_minimo` |
+
+### Load control and routines
+
+| Object | Description |
+|---|---|
+| `etl_execucoes` | One row per load: start/end, status (`executando`, `sucesso`, `erro`), new dimension versions, fact rows inserted, orders in the snapshot, months in the inventory snapshot, error message |
+| `stg_mecanicos`, `stg_itens` | Staging views: source rows already shaped like the dimensions, with the attribute hash |
+| `sp_carregar_dw()` | Orchestrates a load: extends the calendar, then loads dimensions and facts in one transaction that commits only if the quality gate passes |
+| `sp_carregar_dimensoes(agora, OUT versoes)` | SCD 1 upserts and SCD 2 close-and-insert |
+| `sp_carregar_fatos(agora, OUT itens, OUT ordens, OUT meses)` | Incremental line-item fact, order snapshot upsert and inventory snapshot rebuild |
+| `sp_gerar_calendario(de, ate)` | Adds the missing days in a range to `dim_data` |
+| `fn_diferenca_receita()` | Source revenue minus data mart revenue (0 when reconciled) |

@@ -4,7 +4,7 @@
 ![MariaDB](https://img.shields.io/badge/MariaDB-11.8-003545?logo=mariadb&logoColor=white)
 ![SQL](https://img.shields.io/badge/pure-SQL-4479A1)
 
-A complete relational database for running an auto repair shop: customers, vehicles, work orders, a service catalog, parts inventory, management reports and an analytics layer ready to plug into Power BI.
+A complete relational database for running an auto repair shop: customers, vehicles, work orders, a service catalog, parts inventory, management reports, and a separate **star-schema data mart** with slowly changing dimensions and an incremental, self-reconciling load, ready to plug into Power BI.
 
 The main idea is to keep the business rules **inside the database**. Even if a badly written application tries to save something wrong, MariaDB refuses it: stock never goes negative, a closed work order can't be edited and the order total is always right.
 
@@ -16,8 +16,9 @@ The main idea is to keep the business rules **inside the database**. Even if a b
 - **14 triggers** for stock deduction and return, a stock ledger, automatic recalculation of totals and locking of closed orders
 - **Stored procedures** for daily operations, with transactions and row locking where concurrency matters
 - **Analytics layer**: a line-item fact view (star-schema friendly), RFM customer segmentation and a monthly stock balance rebuilt from the ledger
+- **Star-schema data mart** (`oficina_dw`): calendar with Brazilian holidays and business days, SCD type 1 and type 2 dimensions, a transactional fact, an accumulating snapshot and a monthly inventory snapshot, loaded by an incremental, idempotent, transactional procedure with a reconciliation quality gate and a run log
 - **Window functions everywhere**: `RANK`, `ROW_NUMBER`, `NTILE`, `LAG`, running and moving sums, `PERCENTILE_CONT`, Pareto/ABC curve
-- **86 automated tests written in SQL**, run against a real MariaDB 11.8 on every push
+- **135 automated tests written in SQL** (86 business rules + 49 data mart), run against a real MariaDB 11.8 on every push
 
 ## Repository layout
 
@@ -28,9 +29,12 @@ The main idea is to keep the business rules **inside the database**. Even if a b
 | [`sql/03_procedures.sql`](sql/03_procedures.sql) | Open order, add/remove service and part, complete, cancel (transactional), stock purchase, and a function |
 | [`sql/04_views.sql`](sql/04_views.sql) | Operational views (front desk, reorder list, monthly revenue, mechanics, vehicle history) and the analytics views |
 | [`sql/05_dados_exemplo.sql`](sql/05_dados_exemplo.sql) | Synthetic sample data, January to October 2026 (24 work orders) |
+| [`sql/06_data_mart.sql`](sql/06_data_mart.sql) | Data mart `oficina_dw`: dimensions, facts, staging views and the load procedures |
 | [`consultas/relatorios.sql`](consultas/relatorios.sql) | Management reports with CTEs and window functions |
 | [`consultas/analises.sql`](consultas/analises.sql) | BI analyses: moving average, revenue mix, ABC curve, top-N per group, turnaround percentiles, RFM summary |
+| [`consultas/analises_dw.sql`](consultas/analises_dw.sql) | Dashboard-style queries on the star schema: revenue per business day, category mix, inventory value trend, order pipeline, price history |
 | [`testes/testes.sql`](testes/testes.sql) | Business rule tests, including every error path |
+| [`testes/testes_dw.sql`](testes/testes_dw.sql) | Data mart tests: incremental load, idempotency, SCD 1/2, snapshots, calendar, quality gate |
 | [`docs/data-dictionary.md`](docs/data-dictionary.md) | Every table, column, view and routine explained |
 
 ## Data model
@@ -145,7 +149,7 @@ stateDiagram-v2
 
 ## Analytics layer
 
-`vw_fato_itens_os` is a fact view at line-item grain (one row per service or part on a completed order) with the customer, vehicle and mechanic keys. Import it into Power BI together with the dimension tables to get a star schema with no extra modeling; the tests check that it reconciles to the cent with the orders' totals.
+`vw_fato_itens_os` is a fact view at line-item grain (one row per service or part on a completed order) with the customer, vehicle and mechanic keys. It is handy for quick ad hoc analysis; for dashboards use the [data mart](#data-mart-star-schema), which adds history (SCD type 2), a calendar and snapshots. The tests check that both reconcile to the cent with the orders' totals.
 
 ABC curve of parts revenue (from `consultas/analises.sql`):
 
@@ -190,6 +194,57 @@ Monthly revenue with running total and month-over-month change (`consultas/relat
 
 Other queries cover the customer ranking, best-selling services, days of stock left per part, lapsed customers for a service campaign, average km between oil changes, median and P90 turnaround per mechanic, the main service of each mechanic and months in which a part fell below its reorder point.
 
+## Data mart (star schema)
+
+`sql/06_data_mart.sql` builds a second database, `oficina_dw`, modeled the Kimball way and loaded from the operational one. BI tools read the data mart, never the transactional tables.
+
+```mermaid
+erDiagram
+    dim_data ||--o{ fato_itens_os : "completed on"
+    dim_cliente ||--o{ fato_itens_os : ""
+    dim_veiculo ||--o{ fato_itens_os : ""
+    dim_mecanico ||--o{ fato_itens_os : "version at opening"
+    dim_item ||--o{ fato_itens_os : "version at completion"
+    dim_data ||--o{ fato_ordens : "opened / completed on"
+    dim_cliente ||--o{ fato_ordens : ""
+    dim_veiculo ||--o{ fato_ordens : ""
+    dim_mecanico ||--o{ fato_ordens : ""
+    dim_data ||--o{ fato_estoque_mensal : "month end"
+    dim_item ||--o{ fato_estoque_mensal : ""
+```
+
+| Table | Kind | Notes |
+|---|---|---|
+| `dim_data` | calendar | One row per day, `AAAAMMDD` key, month/quarter/weekday names, national holidays, business-day and month-end flags. Extended automatically on every load |
+| `dim_cliente` | SCD type 1 | Overwritten on change. The CPF arrives **masked** (`***.***.***-01`) so analysts never see personal data |
+| `dim_veiculo` | SCD type 1 | Plate standard (old or Mercosul) derived on load |
+| `dim_mecanico` | SCD type 2 | Every change of specialty or status closes the current version and opens a new one (half-open validity interval, change detection by SHA-256 hash) |
+| `dim_item` | SCD type 2 | Services and parts in one dimension, with a category derived from the SKU prefix and the **list price history** |
+| `fato_itens_os` | transaction fact | Line-item grain, completed orders only, joined to the dimension versions valid at the time |
+| `fato_ordens` | accumulating snapshot | One row per order in any status, updated as it moves through the lifecycle (completion date, hours to complete) |
+| `fato_estoque_mensal` | periodic snapshot | Balance, inflows, outflows and value of every part at every month end |
+
+How the load (`CALL oficina_dw.sp_carregar_dw();`) works:
+
+- **Incremental**: completed orders are immutable (a trigger guarantees it), so only orders that are not in the fact yet are inserted. Orders completed with a back-dated timestamp are still picked up, which a timestamp watermark would miss
+- **Idempotent**: running it twice changes nothing; the second run inserts zero rows and creates zero versions
+- **Transactional with a quality gate**: dimensions and facts are loaded in one transaction, and it only commits if the data mart revenue reconciles to the cent with the source and every order is in the snapshot. Otherwise everything is rolled back
+- **Observable**: every run is logged in `etl_execucoes` (status, new versions, rows inserted, duration, error message), and the log survives a rollback
+
+Revenue per business day, which normalizes months with more holidays (`consultas/analises_dw.sql`):
+
+```text
++---------+------------+---------+----------------------+
+| ano_mes | dias_uteis | receita | receita_por_dia_util |
++---------+------------+---------+----------------------+
+| 2026-01 |         21 | 1375.20 |                65.49 |
+| 2026-02 |         20 | 1536.80 |                76.84 |
+| 2026-03 |         22 | 1543.70 |                70.17 |
+| 2026-04 |         21 | 2234.90 |               106.42 |
+| 2026-05 |         20 | 3017.80 |               150.89 |
+...
+```
+
 ## How to run
 
 **With Docker** (creates the database and loads the sample data; the healthcheck tells you when it's ready):
@@ -198,7 +253,9 @@ Other queries cover the customer ranking, best-selling services, days of stock l
 docker compose up -d --wait
 docker exec -i oficina-mariadb mariadb -uroot -poficina -t < consultas/relatorios.sql
 docker exec -i oficina-mariadb mariadb -uroot -poficina -t < consultas/analises.sql
+docker exec -i oficina-mariadb mariadb -uroot -poficina -t < consultas/analises_dw.sql
 docker exec -i oficina-mariadb mariadb -uroot -poficina < testes/testes.sql
+docker exec -i oficina-mariadb mariadb -uroot -poficina < testes/testes_dw.sql
 ```
 
 Run the reports before the tests: the tests insert their own records (a test customer, vehicle and orders) into the database.
@@ -208,6 +265,7 @@ Run the reports before the tests: the tests insert their own records (a test cus
 ```bash
 for f in sql/0*.sql; do mariadb -uroot -p < "$f"; done
 mariadb -uroot -p < testes/testes.sql
+mariadb -uroot -p < testes/testes_dw.sql
 ```
 
 Serving a customer with the procedures:
@@ -222,7 +280,7 @@ SELECT * FROM vw_ordens_detalhadas WHERE os_id = @os;
 
 ## Tests
 
-On every push GitHub Actions starts a real MariaDB 11.8, builds the database, runs the reports and analyses on the clean sample data and then the 86 tests. The query output is published in the job summary and as a build artifact.
+On every push GitHub Actions starts a real MariaDB 11.8, builds both databases, runs the reports and analyses on the clean sample data, then the 86 business rule tests and the 49 data mart tests (which load the orders created by the first suite, reprice a part and change a mechanic to exercise the SCD type 2 logic). The query output is published in the job summary and as a build artifact.
 
 Tests are plain SQL: `assert_igual` compares an expected value and `assert_erro` runs a statement that **must** fail with a given message, so every rule is checked on both the happy path and the error path (for example, that the database refuses a part without enough stock, or an edit to a completed order).
 
