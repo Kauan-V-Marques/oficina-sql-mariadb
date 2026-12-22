@@ -32,7 +32,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Point the client at the service container
-        run: echo "DB=docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot" >> "$GITHUB_ENV"
+        run: |
+          {
+            echo "DB=docker exec -i ${{ job.services.mariadb.id }} mariadb -uroot -proot"
+            echo "DB_CLIENT=docker exec -i ${{ job.services.mariadb.id }} mariadb"
+            echo "DB_ROOT_ARGS=-uroot -proot"
+          } >> "$GITHUB_ENV"
 
       - name: Create databases (schema, triggers, procedures, views, sample data, data mart)
         run: |
@@ -60,6 +65,16 @@ jobs:
       - name: Data mart tests
         run: $DB -N < testes/testes_dw.sql | tee testes_dw.txt
 
+      - name: Audit trail and monthly close tests
+        run: $DB -N < testes/testes_operacao.sql | tee testes_operacao.txt
+
+      # Connects as a temporary user of each role and checks what it can and cannot do
+      - name: Role-based access tests
+        run: testes/testes_acesso.sh | tee testes_acesso.txt
+
+      - name: Index benchmark (200k synthetic orders)
+        run: $DB -t < benchmark/indices.sql | tee benchmark.txt
+
       - name: Job summary
         if: always()
         run: |
@@ -68,6 +83,12 @@ jobs:
             echo '```'
             tail -n 1 testes.txt 2>/dev/null || echo "tests did not run"
             tail -n 1 testes_dw.txt 2>/dev/null || echo "data mart tests did not run"
+            tail -n 1 testes_operacao.txt 2>/dev/null || echo "operation tests did not run"
+            tail -n 1 testes_acesso.txt 2>/dev/null || echo "access tests did not run"
+            echo '```'
+            echo "## Index benchmark"
+            echo '```'
+            cat benchmark.txt 2>/dev/null
             echo '```'
             echo "## BI analyses"
             echo '```'

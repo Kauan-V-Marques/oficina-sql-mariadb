@@ -85,6 +85,9 @@ CREATE TABLE ordens_servico (
     CONSTRAINT ck_os_conclusao CHECK ((status = 'concluida') = (concluida_em IS NOT NULL)),
     -- Atende a regra "uma OS em aberto por veículo" e o histórico do veículo
     INDEX idx_os_veiculo_status (veiculo_id, status),
+    -- Produtividade e receita por mecânico em um período (ver benchmark/indices.sql);
+    -- também atende a chave estrangeira de mecanico_id
+    INDEX idx_os_mecanico_status_conclusao (mecanico_id, status, concluida_em),
     INDEX idx_os_status (status),
     INDEX idx_os_aberta_em (aberta_em),
     INDEX idx_os_concluida_em (concluida_em)

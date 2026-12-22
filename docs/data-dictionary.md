@@ -73,7 +73,7 @@ Conventions: `PK` primary key, `FK` foreign key, `UK` unique, `CK` check constra
 | `valor_pecas` | DECIMAL(10,2) | no | maintained by triggers | Parts subtotal |
 | `valor_total` | DECIMAL(10,2) | no | generated column, stored | `valor_servicos + valor_pecas` |
 
-Indexes: `(veiculo_id, status)`, `status`, `aberta_em`, `concluida_em`. Completed and cancelled orders are immutable and orders are never deleted.
+Indexes: `(veiculo_id, status)`, `(mecanico_id, status, concluida_em)`, `status`, `aberta_em`, `concluida_em` (see `benchmark/indices.sql`). Completed and cancelled orders are immutable and orders are never deleted.
 
 ### `os_servicos` (services on a work order)
 
@@ -104,6 +104,45 @@ Indexes: `(veiculo_id, status)`, `status`, `aberta_em`, `concluida_em`. Complete
 | `os_id` | INT UNSIGNED | yes | FK → `ordens_servico.id` | Originating order; NULL for purchases |
 | `criado_em` | DATETIME | no | indexed with `peca_id` | Movement timestamp |
 
+### `auditoria` (audit trail)
+
+| Column | Type | Null | Rules | Description |
+|---|---|---|---|---|
+| `id` | BIGINT UNSIGNED | no | PK | Entry id |
+| `tabela` | VARCHAR(64) | no | indexed with `registro_id` | Audited table (`pecas`, `servicos`, `clientes`, `mecanicos`, `fechamentos_mensais`) |
+| `registro_id` | INT UNSIGNED | no | | Id of the changed row (`AAAAMM` for a reopened month) |
+| `operacao` | ENUM | no | `INSERT` / `UPDATE` / `DELETE` | Operation |
+| `antes` | JSON | yes | CK valid JSON | Audited columns before the change |
+| `depois` | JSON | yes | CK valid JSON | Audited columns after the change |
+| `usuario` | VARCHAR(160) | no | | `USER()`: the account that issued the change, even through a definer procedure |
+| `criado_em` | DATETIME(6) | no | indexed | When it happened |
+
+Only real changes are logged (an `UPDATE` that keeps the same values writes nothing), and stock quantities are not audited because the ledger already records them.
+
+### `os_status_historico` (work-order status history)
+
+| Column | Type | Null | Rules | Description |
+|---|---|---|---|---|
+| `id` | BIGINT UNSIGNED | no | PK | Entry id |
+| `os_id` | INT UNSIGNED | no | FK → `ordens_servico.id` | Work order |
+| `status_anterior` | ENUM | yes | NULL on creation | Previous status |
+| `status_novo` | ENUM | no | | New status |
+| `alterado_em` | DATETIME(6) | no | | Transition time |
+| `usuario` | VARCHAR(160) | no | | Who caused it |
+| `origem` | ENUM | no | `trigger` / `reconstruido` | Recorded live or reconstructed for orders that existed before the audit was installed |
+
+### `fechamentos_mensais` (monthly close)
+
+| Column | Type | Null | Rules | Description |
+|---|---|---|---|---|
+| `mes` | CHAR(7) | no | PK, CK `AAAA-MM` | Closed month |
+| `ordens_concluidas` / `ordens_canceladas` | INT UNSIGNED | no | | Orders completed (by completion date) and cancelled (by opening date) in the month |
+| `receita_servicos` / `receita_pecas` | DECIMAL(12,2) | no | | Labor and parts revenue |
+| `receita_total` | DECIMAL(12,2) | no | generated, stored | Total revenue |
+| `ticket_medio` | DECIMAL(10,2) | yes | | Average order value |
+| `unidades_estoque` / `valor_estoque` | INT / DECIMAL(12,2) | no | | Inventory units and value at month end, rebuilt from the ledger |
+| `fechado_em` / `fechado_por` | DATETIME(6) / VARCHAR(160) | no | | When and by whom |
+
 ## Views
 
 | View | Grain | Purpose |
@@ -117,6 +156,8 @@ Indexes: `(veiculo_id, status)`, `status`, `aberta_em`, `concluida_em`. Complete
 | `vw_fato_itens_os` | order line item | **Fact table** for BI: one row per service or part on a completed order, with customer, vehicle and mechanic keys, quantity, unit price and value |
 | `vw_estoque_mensal` | part × month | Inflows, outflows and end-of-month balance rebuilt from the ledger with window functions |
 | `vw_clientes_rfm` | customer | Recency, frequency and monetary value, NTILE scores and a segment (`fiel`, `regular`, `em risco`, `inativo`) |
+| `vw_historico_precos` | price change | Price changes of parts and services from the audit trail, with the percentage increase and who made it |
+| `vw_fechamentos` | closed month | Official monthly numbers with month-over-month change, year-to-date revenue and the difference against live data (always 0) |
 
 For dashboards, prefer the `oficina_dw` data mart described below: it already has surrogate keys, a calendar and history.
 
@@ -131,6 +172,20 @@ For dashboards, prefer the `oficina_dw` data mart described below: it already ha
 | `sp_cancelar_os(os)` | Cancels an order and returns its parts to stock, in one transaction |
 | `sp_entrada_estoque(peca, qtd)` | Registers a purchase |
 | `fn_dias_sem_visita(cliente)` | Days since the customer's last visit |
+| `sp_fechar_mes(mes)` | Closes a month (in order, after it ends, with no open orders) and locks the period |
+| `sp_reabrir_mes(mes, motivo)` | Reopens the last closed month; the reason goes to the audit trail |
+| `fn_ultimo_mes_fechado()` / `fn_periodo_fechado(data)` | Last closed month / whether a date falls in a closed period |
+
+## Roles
+
+Defined in `sql/09_seguranca.sql`; grant one to a user with `GRANT <role> TO <user>` and `SET DEFAULT ROLE`.
+
+| Role | Privileges |
+|---|---|
+| `atendente` | `SELECT` on the registers and front-desk views, `INSERT` on customers and vehicles, `UPDATE (nome, telefone, email)` on customers, `EXECUTE` on the work-order procedures |
+| `gestor` | `SELECT` on both databases, `UPDATE` of prices, reorder points and mechanic status, `EXECUTE` on purchases, monthly close/reopen and the data mart load |
+| `analista_bi` | `SELECT` on the data mart dimensions, facts and load log, and on `vw_fechamentos` |
+| `etl_dw` | `EXECUTE` on `oficina_dw.sp_carregar_dw` and `SELECT` on the load log |
 
 ## Data mart `oficina_dw`
 

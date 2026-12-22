@@ -17,8 +17,11 @@ The main idea is to keep the business rules **inside the database**. Even if a b
 - **Stored procedures** for daily operations, with transactions and row locking where concurrency matters
 - **Analytics layer**: a line-item fact view (star-schema friendly), RFM customer segmentation and a monthly stock balance rebuilt from the ledger
 - **Star-schema data mart** (`oficina_dw`): calendar with Brazilian holidays and business days, SCD type 1 and type 2 dimensions, a transactional fact, an accumulating snapshot and a monthly inventory snapshot, loaded by an incremental, idempotent, transactional procedure with a reconciliation quality gate and a run log
+- **Governance**: JSON audit trail of every catalog, price, customer and mechanic change (who, when, before and after), a work-order status history, and role-based access control with four roles tested by logging in as each one
+- **Monthly close**: a procedure that snapshots each month (revenue, orders, inventory value) and **locks the period**, so nothing can be back-dated into a closed month; months close in order and reopening needs an audited reason
+- **Index benchmark with evidence**: 200k synthetic orders, rows read with and without each index measured from the handler counters, and a CI gate that fails if an index stops paying off
 - **Window functions everywhere**: `RANK`, `ROW_NUMBER`, `NTILE`, `LAG`, running and moving sums, `PERCENTILE_CONT`, Pareto/ABC curve
-- **135 automated tests written in SQL** (86 business rules + 49 data mart), run against a real MariaDB 11.8 on every push
+- **211 automated tests** (86 business rules, 49 data mart, 41 audit/monthly close, 35 access control), run against a real MariaDB 11.8 on every push
 
 ## Repository layout
 
@@ -30,11 +33,17 @@ The main idea is to keep the business rules **inside the database**. Even if a b
 | [`sql/04_views.sql`](sql/04_views.sql) | Operational views (front desk, reorder list, monthly revenue, mechanics, vehicle history) and the analytics views |
 | [`sql/05_dados_exemplo.sql`](sql/05_dados_exemplo.sql) | Synthetic sample data, January to October 2026 (24 work orders) |
 | [`sql/06_data_mart.sql`](sql/06_data_mart.sql) | Data mart `oficina_dw`: dimensions, facts, staging views and the load procedures |
+| [`sql/07_auditoria.sql`](sql/07_auditoria.sql) | Audit trail (JSON before/after) and work-order status history |
+| [`sql/08_fechamento_mensal.sql`](sql/08_fechamento_mensal.sql) | Monthly close, period lock and audited reopening |
+| [`sql/09_seguranca.sql`](sql/09_seguranca.sql) | Roles and grants: `atendente`, `gestor`, `analista_bi`, `etl_dw` |
+| [`benchmark/indices.sql`](benchmark/indices.sql) | Index benchmark on 200k synthetic orders with a regression gate |
 | [`consultas/relatorios.sql`](consultas/relatorios.sql) | Management reports with CTEs and window functions |
 | [`consultas/analises.sql`](consultas/analises.sql) | BI analyses: moving average, revenue mix, ABC curve, top-N per group, turnaround percentiles, RFM summary |
 | [`consultas/analises_dw.sql`](consultas/analises_dw.sql) | Dashboard-style queries on the star schema: revenue per business day, category mix, inventory value trend, order pipeline, price history |
 | [`testes/testes.sql`](testes/testes.sql) | Business rule tests, including every error path |
 | [`testes/testes_dw.sql`](testes/testes_dw.sql) | Data mart tests: incremental load, idempotency, SCD 1/2, snapshots, calendar, quality gate |
+| [`testes/testes_operacao.sql`](testes/testes_operacao.sql) | Audit trail, status history, monthly close, period lock and reopening |
+| [`testes/testes_acesso.sh`](testes/testes_acesso.sh) | Logs in as a temporary user of each role and checks what it can and cannot do |
 | [`docs/data-dictionary.md`](docs/data-dictionary.md) | Every table, column, view and routine explained |
 
 ## Data model
@@ -146,6 +155,8 @@ stateDiagram-v2
 - Completed or cancelled orders are **immutable**: no new items, no status change, no field edits
 - Orders are never deleted, only cancelled (history is preserved)
 - A vehicle can't have two open orders (enforced with a row lock, safe under concurrency) nor an odometer lower than its last visit
+- Nothing can be dated inside a closed month: orders can't be opened or completed there and stock movements can't be created, edited or moved into it
+- Every price, catalog, customer and mechanic change is audited with the user who made it
 
 ## Analytics layer
 
@@ -245,6 +256,47 @@ Revenue per business day, which normalizes months with more holidays (`consultas
 ...
 ```
 
+## Operations and governance
+
+**Audit trail.** Triggers write every change to prices, the service catalog, customers and mechanics to `auditoria`, with the old and new values as JSON and the user who made it. `USER()` is used instead of `CURRENT_USER()`, so even a change made through a `SQL SECURITY DEFINER` procedure is attributed to the person who called it. Stock quantity changes are left out on purpose: they already have their own ledger. `vw_historico_precos` turns the trail into a price history with the percentage of each increase, and `os_status_historico` records every work-order transition (the sample orders get a reconstructed history).
+
+**Monthly close.** `CALL sp_fechar_mes('2026-09');` stores the official numbers of the month (revenue split into labor and parts, completed and cancelled orders, average ticket, inventory units and value at month end) and locks the period:
+
+- the month must be over, the previous month must be closed, and no order opened up to the end of the month can still be open
+- after closing, triggers refuse an order opened or completed with a date in the closed period and any stock movement dated, edited or moved into it (one of them uses `FOLLOWS` to run after the trigger that fills in the completion date)
+- `sp_reabrir_mes` only reopens the last closed month and requires a reason, which goes to the audit trail
+- `vw_fechamentos` compares each closed month with the live data; a difference other than zero would mean the lock failed (the tests check it is zero)
+
+The sample history comes closed from January to September 2026; October still has open orders, so it can't be closed yet.
+
+**Role-based access.** Four roles, each with the least privilege it needs:
+
+| Role | Can | Cannot |
+|---|---|---|
+| `atendente` (front desk) | Register customers and vehicles, update contact details, run the whole work-order flow through the procedures | Write to orders or items directly, change a CPF (column-level grant) or a price, read the data mart or the stock ledger |
+| `gestor` (manager) | Read everything, change prices and reorder points, register purchases, close months, trigger the data mart load | Rename catalog items, edit stock without a movement, delete the ledger or the audit trail |
+| `analista_bi` (BI analyst) | Read the star schema and the official monthly close | See the operational tables, so no CPF; write anything; run the load |
+| `etl_dw` (load job) | Run `sp_carregar_dw` | Read any data |
+
+Because the procedures run with the definer's rights, the front desk never needs write access to the tables: the only way to touch an order is through code that validates the rules. `testes/testes_acesso.sh` creates a temporary user for each role, logs in with it and checks both sides of the table above, then removes the users.
+
+## Index benchmark
+
+`benchmark/indices.sql` copies the structure of `ordens_servico` (same indexes) into a scratch database, generates 200k deterministic synthetic orders with the MariaDB `Sequence` engine and runs each typical query twice, ignoring and forcing the index that serves it. Rows read come from the session `Handler_read_*` counters, which unlike time do not depend on the machine. It also checks that both runs return the same result, and fails the build if any index stops cutting the rows read by at least 4x.
+
+```text
++-------------------------------------+----------------------------------+-------------------------+-------------------------+-----------+
+| consulta                            | indice                           | linhas_lidas_sem_indice | linhas_lidas_com_indice | reducao_x |
++-------------------------------------+----------------------------------+-------------------------+-------------------------+-----------+
+| historico de um veiculo             | idx_os_veiculo_status            |                  200001 |                      41 |      4878 |
+| receita de um mecanico no trimestre | idx_os_mecanico_status_conclusao |                  200001 |                    2859 |        70 |
+| faturamento de um mes               | idx_os_concluida_em              |                  200001 |                    8028 |        25 |
+| fila do balcao (OS em aberto)       | idx_os_status                    |                  200001 |                    8002 |        25 |
++-------------------------------------+----------------------------------+-------------------------+-------------------------+-----------+
+```
+
+The composite index `(mecanico_id, status, concluida_em)` was added because of this benchmark: it serves the per-mechanic productivity queries and also backs the foreign key, so it costs no extra index.
+
 ## How to run
 
 **With Docker** (creates the database and loads the sample data; the healthcheck tells you when it's ready):
@@ -256,6 +308,9 @@ docker exec -i oficina-mariadb mariadb -uroot -poficina -t < consultas/analises.
 docker exec -i oficina-mariadb mariadb -uroot -poficina -t < consultas/analises_dw.sql
 docker exec -i oficina-mariadb mariadb -uroot -poficina < testes/testes.sql
 docker exec -i oficina-mariadb mariadb -uroot -poficina < testes/testes_dw.sql
+docker exec -i oficina-mariadb mariadb -uroot -poficina < testes/testes_operacao.sql
+DB_CLIENT="docker exec -i oficina-mariadb mariadb" DB_ROOT_ARGS="-uroot -poficina" testes/testes_acesso.sh
+docker exec -i oficina-mariadb mariadb -uroot -poficina -t < benchmark/indices.sql
 ```
 
 Run the reports before the tests: the tests insert their own records (a test customer, vehicle and orders) into the database.
@@ -266,6 +321,8 @@ Run the reports before the tests: the tests insert their own records (a test cus
 for f in sql/0*.sql; do mariadb -uroot -p < "$f"; done
 mariadb -uroot -p < testes/testes.sql
 mariadb -uroot -p < testes/testes_dw.sql
+mariadb -uroot -p < testes/testes_operacao.sql
+DB_ROOT_ARGS="-uroot -p<password>" testes/testes_acesso.sh
 ```
 
 Serving a customer with the procedures:
@@ -280,7 +337,7 @@ SELECT * FROM vw_ordens_detalhadas WHERE os_id = @os;
 
 ## Tests
 
-On every push GitHub Actions starts a real MariaDB 11.8, builds both databases, runs the reports and analyses on the clean sample data, then the 86 business rule tests and the 49 data mart tests (which load the orders created by the first suite, reprice a part and change a mechanic to exercise the SCD type 2 logic). The query output is published in the job summary and as a build artifact.
+On every push GitHub Actions starts a real MariaDB 11.8, builds both databases, runs the reports and analyses on the clean sample data, then the 86 business rule tests, the 49 data mart tests (which load the orders created by the first suite, reprice a part and change a mechanic to exercise the SCD type 2 logic), the 41 audit and monthly close tests, the 35 access control tests and the index benchmark. The query output is published in the job summary and as a build artifact.
 
 Tests are plain SQL: `assert_igual` compares an expected value and `assert_erro` runs a statement that **must** fail with a given message, so every rule is checked on both the happy path and the error path (for example, that the database refuses a part without enough stock, or an edit to a completed order).
 
